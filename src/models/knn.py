@@ -48,11 +48,16 @@ def evaluate(model, X, y):
     }
 
 
+def validation_folds():
+    """Divisão estratificada comum às buscas do KNN."""
+    return StratifiedKFold(n_splits=3, shuffle=True, random_state=SEED)
+
+
 def train_models(X_train, y_train, parameter_grid=None, reference_params=None):
     """Seleciona modelos sem receber dados de teste. Grades menores servem aos testes."""
     grid = DEFAULT_GRID if parameter_grid is None else parameter_grid
     reference = REFERENCE_PARAMS if reference_params is None else reference_params
-    cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=SEED)
+    cv = validation_folds()
     fitted, searches, scores = {}, {}, {}
     for scenario in SAMPLING_METHODS:
         print(f"Ajustando KNN: {scenario}", flush=True)
@@ -149,8 +154,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw-dir", type=Path, default=RAW_DIR)
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    parser.add_argument("--protocolo", choices=("referencia", "melhorias"), default="referencia")
     args = parser.parse_args()
-    run(args.raw_dir, args.results_dir)
+    if args.protocolo == "melhorias":
+        from src.models.knn_experiment import run_improvements
+
+        run_improvements(args.raw_dir, args.results_dir)
+    else:
+        run(args.raw_dir, args.results_dir)
 
 
 if __name__ == "__main__":

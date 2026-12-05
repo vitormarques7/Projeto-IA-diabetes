@@ -44,3 +44,17 @@ def test_age_encoding_replaces_only_age_and_keeps_columns(split, representation,
     assert model.named_steps["model"].n_features_in_ == width
     assert model.predict(split.X_test).shape == (len(split.X_test),)
     assert set(model.named_steps["clinical"].fit_patient_ids_).isdisjoint(split.X_test.index)
+
+
+def test_extended_grid_uses_same_folds_and_tie_order(split, tmp_path):
+    from src.models.knn import validation_folds
+    from src.models.knn_experiment import search_grid
+
+    X, y = split.X_train, split.y_train
+    folds = list(validation_folds().split(X, y))
+    candidates = ({"model__n_neighbors": 3, "model__p": 1},) * 2
+    result = search_grid(X, y, folds, "onehot", "smote", candidates, tmp_path)
+    assert result.best_index == 0
+    assert result.scores[0] == result.scores[1]
+    assert len(result.scores[0]) == 3
+    assert 0 <= result.best_auc <= 1
