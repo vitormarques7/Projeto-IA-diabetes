@@ -58,3 +58,37 @@ def test_extended_grid_uses_same_folds_and_tie_order(split, tmp_path):
     assert result.scores[0] == result.scores[1]
     assert len(result.scores[0]) == 3
     assert 0 <= result.best_auc <= 1
+
+
+def test_pso_reuses_trials_and_is_reproducible():
+    from src.models.knn_pso import particle_swarm
+
+    candidates = tuple({"neighbors": k, "p": p} for k in range(3, 15) for p in (1, 2))
+    trials = []
+
+    def fitness(params):
+        trials.append(params)
+        return ((params["neighbors"] + params["p"]) / 20,)
+
+    first = particle_swarm(candidates, fitness)
+    assert len(trials) == len(first[0]) <= 32
+    assert len(first[1]) == 4
+    assert [row["melhor_auc"] for row in first[1]] == sorted(
+        row["melhor_auc"] for row in first[1]
+    )
+    trials.clear()
+    assert particle_swarm(candidates, fitness) == first
+
+
+def test_pso_and_grid_score_identical_candidates_equally(split, tmp_path):
+    from src.models.knn import validation_folds
+    from src.models.knn_experiment import search_grid, search_pso
+
+    X, y = split.X_train, split.y_train
+    folds = list(validation_folds().split(X, y))
+    candidates = tuple({"model__n_neighbors": k, "model__p": p} for k in (3, 5) for p in (1, 2))
+    grid = search_grid(X, y, folds, "ordinal", "smote", candidates, tmp_path / "grid")
+    pso = search_pso(X, y, folds, "ordinal", "smote", candidates, tmp_path / "pso")
+    assert pso.best_auc <= grid.best_auc
+    for index, scores in pso.scores.items():
+        assert scores == pytest.approx(grid.scores[index], abs=1e-12)

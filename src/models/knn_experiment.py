@@ -10,12 +10,14 @@ from time import perf_counter
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import GridSearchCV, ParameterGrid
+from sklearn.base import clone
+from sklearn.model_selection import GridSearchCV, ParameterGrid, cross_val_score
 from sklearn.neighbors import KNeighborsClassifier
 
 from src.data import load_split
 from src.data.schema import SAMPLING_METHODS
 from src.models.knn import DEFAULT_GRID, evaluate, validation_folds
+from src.models.knn_pso import particle_swarm
 from src.models.knn_preparation import AGE_REPRESENTATIONS, audit_sampling, build_knn_pipeline
 
 
@@ -63,14 +65,29 @@ def search_grid(X, y, folds, age, sampling, candidates, memory):
     return SearchResult("grid", age, sampling, candidates, scores, elapsed)
 
 
+def search_pso(X, y, folds, age, sampling, candidates, memory):
+    pipeline = make_pipeline(age, sampling, memory=memory)
+
+    def fitness(params):
+        candidate = clone(pipeline).set_params(**params)
+        return tuple(float(score) for score in cross_val_score(
+            candidate, X, y, cv=folds, scoring="roc_auc", n_jobs=1, error_score="raise",
+        ))
+
+    started = perf_counter()
+    scores, convergence = particle_swarm(candidates, fitness)
+    return SearchResult("pso", age, sampling, candidates, scores, perf_counter() - started, convergence)
+
+
 def search_scenarios(X, y, folds, grid=DEFAULT_GRID):
     candidates = tuple(ParameterGrid(grid))
     results = []
     for age, sampling in product(AGE_REPRESENTATIONS, SAMPLING_METHODS):
         print(f"Buscando KNN: idade={age}, reamostragem={sampling}", flush=True)
         # O cache reaproveita apenas o pré-processamento do mesmo treino de fold.
-        with TemporaryDirectory(prefix="knn-grid-") as cache:
-            results.append(search_grid(X, y, folds, age, sampling, candidates, cache))
+        for search in (search_grid, search_pso):
+            with TemporaryDirectory(prefix="knn-search-") as cache:
+                results.append(search(X, y, folds, age, sampling, candidates, cache))
     return results
 
 
