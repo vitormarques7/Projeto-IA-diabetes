@@ -12,6 +12,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.ensemble import BaggingClassifier
 from sklearn.model_selection import GridSearchCV, ParameterGrid, cross_val_score
 from sklearn.neighbors import KNeighborsClassifier
 
@@ -129,7 +130,17 @@ def summarize_searches(results):
     return summary, trials, convergence
 
 
-def evaluate_final(results, split):
+def bagging_pipeline(winner):
+    base = KNeighborsClassifier(metric="minkowski")
+    base.set_params(**{key.removeprefix("model__"): value for key, value in winner.best_params.items()})
+    bagging = BaggingClassifier(
+        estimator=base, n_estimators=15, max_samples=0.8, bootstrap=True,
+        random_state=SEED, n_jobs=1,
+    )
+    return build_knn_pipeline(bagging, winner.sampling, winner.age)
+
+
+def fit_final(results, X, y, folds):
     # A ordem dos resultados define o desempate, priorizando a grade no mesmo cenário.
     selected = {
         method: max((r for r in results if r.method == method), key=lambda r: r.best_auc)
@@ -137,17 +148,37 @@ def evaluate_final(results, split):
     }
     winner = max(results, key=lambda result: result.best_auc)
     models = {
-        method: fit_selected(result, split.X_train, split.y_train)
+        method: fit_selected(result, X, y)
         for method, result in selected.items()
     }
-    rows = [
-        {
-            "modelo": method, "idade": result.age, "reamostragem": result.sampling,
-            "cv_auc": result.best_auc, **evaluate(models[method], split.X_test, split.y_test),
-        }
+    comparison = {
+        method: (result.age, result.sampling, result.best_auc)
         for method, result in selected.items()
-    ]
-    return rows, winner, models
+    }
+
+    bagging = bagging_pipeline(winner)
+    bagging_auc = float(cross_val_score(
+        bagging, X, y, cv=folds, scoring="roc_auc", n_jobs=1, error_score="raise",
+    ).mean())
+    comparison["bagging"] = (winner.age, winner.sampling, bagging_auc)
+    models["bagging"] = bagging.fit(X, y)
+    return comparison, winner, models
+
+
+def compare_smote(winner, models, split):
+    """Mantém vizinhos, distância, pesos e representação para isolar o SMOTE."""
+    rows = []
+    for sampling in ("none", "smote"):
+        if winner.sampling == sampling:
+            model = models[winner.method]
+        else:
+            model = make_pipeline(winner.age, sampling).set_params(**winner.best_params)
+            model.fit(split.X_train, split.y_train)
+        rows.append({
+            "idade": winner.age, "reamostragem": sampling,
+            **evaluate(model, split.X_test, split.y_test),
+        })
+    return rows
 
 
 def run_improvements(raw_dir, results_dir):
@@ -157,7 +188,16 @@ def run_improvements(raw_dir, results_dir):
     audit = audit_sampling(X, y, folds)
     results = search_scenarios(X, y, folds)
     summary, trials, convergence = summarize_searches(results)
-    rows, winner, models = evaluate_final(results, split)
+    comparison, winner, models = fit_final(results, X, y, folds)
+    best_overall = "bagging" if comparison["bagging"][2] > winner.best_auc else winner.method
+    rows = [
+        {
+            "modelo": method, "idade": age, "reamostragem": sampling,
+            "cv_auc": auc, **evaluate(models[method], split.X_test, split.y_test),
+        }
+        for method, (age, sampling, auc) in comparison.items()
+    ]
+    smote_rows = compare_smote(winner, models, split)
 
     output = Path(results_dir)
     metrics, artifacts = output / "metrics", output / "artifacts"
@@ -172,10 +212,13 @@ def run_improvements(raw_dir, results_dir):
     pd.DataFrame(summary_rows).to_csv(metrics / "knn_comparacao_buscas.csv", index=False)
     table = pd.DataFrame(rows)
     table.to_csv(metrics / "knn_melhorias.csv", index=False)
+    pd.DataFrame(smote_rows).to_csv(metrics / "knn_smote_comparacao.csv", index=False)
     shap_report = export_explanations(models[winner.method], X, split.X_test, output)
     report = {
         "shap": shap_report,
         "vencedor_individual": winner.method,
+        "vencedor_geral": best_overall,
+        "comparacao_smote": smote_rows,
         "parametros": winner.best_params,
         "resultados": rows,
         "buscas": summary,
@@ -188,9 +231,10 @@ def run_improvements(raw_dir, results_dir):
         ],
         "n_teste": len(split.X_test),
     }
+    joblib.dump(models[winner.method], artifacts / "knn_melhorias_individual.joblib")
+    joblib.dump(models["bagging"], artifacts / "knn_melhorias_bagging.joblib")
     (metrics / "knn_melhorias.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8",
     )
-    joblib.dump(models[winner.method], artifacts / "knn_melhorias_individual.joblib")
     print(table.to_string(index=False))
     return table
