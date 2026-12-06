@@ -358,3 +358,80 @@ substitui as saídas no diretório escolhido; use `--results-dir` para guardar
 experimentos separados. Os testes verificam métricas independentemente, ausência
 de treinamento no import, isolamento do teste na seleção, repetibilidade,
 erros de busca explícitos e igualdade das previsões após serialização.
+
+## Melhorias do KNN
+
+Use o mesmo Python 3.11 e as dependências de `requirements.txt`.
+
+```bash
+python -m pip install -r requirements.txt
+python -m src.data.download
+python -m src.models.knn --protocolo melhorias
+python -m pytest -q
+```
+
+O protocolo parte dos 701 registros brutos de treino e usa três folds
+estratificados com semente 0. Cada pipeline ajusta a imputação, a reamostragem,
+o encoder e a escala dentro do treino do fold. As configurações são escolhidas
+pela AUC média da validação antes da avaliação nos 176 registros do teste.
+
+### Balanceamento e codificação da idade
+
+O treino dos folds tinha 312 negativos e 155 ou 156 positivos. O SMOTE
+gerou 312 exemplos de cada classe no treino de cada fold. Com o KNN de 31
+vizinhos, pesos por distância e Manhattan fixos, o recall no teste subiu de
+0,5172 para 0,6207 com SMOTE. A precisão caiu de 0,7143 para 0,5294.
+
+As sete variáveis clínicas são numéricas. Como experimento de codificação,
+a idade em anos foi substituída por quatro faixas, com limites em 30, 45 e
+60 anos. A comparação usou um encoder ordinal e um one-hot. As faixas foram
+criadas após a reamostragem numérica. Com a grade, as melhores AUCs de
+validação foram 0,8615 para a idade em anos, 0,8589 para a ordinal e 0,8539
+para a one-hot. As três representações tiveram suas melhores AUCs de
+validação no cenário sem reamostragem.
+
+### Busca de hiperparâmetros e ensemble
+
+O GridSearchCV avaliou 40 configurações por cenário. O PSO usou oito
+partículas e quatro rodadas, incluindo a inicial, e avaliou de 17 a
+20 configurações únicas por cenário. Encontrou a melhor configuração da
+grade em cinco dos nove cenários. A diferença máxima de AUC média foi
+0,0061. Nesta execução, as buscas na grade levaram 18,3 s no total e
+as buscas com PSO levaram 12,6 s. Os tempos variam com o ambiente.
+
+O bagging combinou 15 KNNs com os parâmetros do vencedor individual.
+Cada KNN recebeu, por sorteio com reposição, 80% das linhas disponíveis
+após o pré-processamento do treino. O KNN individual selecionado pela
+grade teve a melhor AUC média de validação. O PSO teve a maior AUC no
+teste desta divisão. O bagging teve AUC de teste próxima à do KNN da
+grade, com recall e F1 menores.
+
+| Modelo | Idade | Reamostragem | AUC validação | AUC teste | Acurácia | Precisão | Recall | F1 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| KNN com GridSearchCV | Anos | Nenhuma | 0,8615 | 0,8293 | 0,7727 | 0,7143 | 0,5172 | 0,6000 |
+| KNN com PSO | Ordinal | Nenhuma | 0,8589 | 0,8380 | 0,7955 | 0,7895 | 0,5172 | 0,6250 |
+| Bagging de KNN | Anos | Nenhuma | 0,8596 | 0,8298 | 0,7614 | 0,7000 | 0,4828 | 0,5714 |
+
+Precisão, recall e F1 se referem a `Outcome=1`. As comparações são
+descritivas e correspondem à divisão fixa do projeto.
+
+### Explicações com SHAP
+
+O SHAP exato explica a probabilidade prevista pelo KNN individual
+selecionado. Foram usados 32 registros reais do treino como referência e
+os 176 do teste foram explicados. As contribuições foram calculadas nas
+sete variáveis após a imputação. A glicose teve a maior contribuição
+média em magnitude, seguida pela idade e pelo número de gestações.
+
+![Importância global das sete variáveis do KNN por SHAP](docs/knn/knn_shap_importancia.png)
+
+O gráfico abaixo mostra como as contribuições levaram a probabilidade de
+referência de 0,469 à previsão de 0,036 no primeiro caso por ID. O gráfico
+mostra as contribuições e omite os valores clínicos do registro.
+
+![Contribuições SHAP para a probabilidade prevista em um caso de teste](docs/knn/knn_shap_waterfall.png)
+
+O comando grava contagens por fold, avaliações de cada busca, convergência
+do PSO, a comparação com SMOTE, métricas finais e valores SHAP em
+`results/metrics/`. Os modelos e gráficos reproduzidos ficam em
+`results/artifacts/` e `results/figures/`.

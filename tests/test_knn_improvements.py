@@ -128,3 +128,35 @@ def test_exact_shap_reconstructs_positive_probability_and_exports(split, tmp_pat
     )
     assert (tmp_path / "figures" / "knn_shap_importancia.png").stat().st_size > 0
     assert (tmp_path / "figures" / "knn_shap_waterfall.png").stat().st_size > 0
+
+
+def test_bagging_uses_selected_knn_and_survives_serialization(split, tmp_path):
+    import joblib
+    import numpy as np
+
+    from src.models.knn import validation_folds
+    from src.models.knn_experiment import SearchResult, fit_final
+
+    X, y = split.X_train, split.y_train
+    folds = list(validation_folds().split(X, y))
+    candidates = ({"model__n_neighbors": 5, "model__weights": "distance", "model__p": 1},)
+    results = [
+        SearchResult(method, "onehot", "smote", candidates, {0: (0.8, 0.81, 0.82)}, 1.0)
+        for method in ("grid", "pso")
+    ]
+    comparison, winner, models = fit_final(results, X, y, folds)
+    assert winner.method == "grid"
+    assert 0 <= comparison["bagging"][2] <= 1
+    for method in ("grid", "bagging"):
+        model = models[method]
+        assert set(model.named_steps["clinical"].fit_patient_ids_) == set(X.index)
+        path = tmp_path / f"{method}.joblib"
+        joblib.dump(model, path)
+        np.testing.assert_allclose(
+            joblib.load(path).predict_proba(split.X_test), model.predict_proba(split.X_test),
+        )
+    bagging = models["bagging"].named_steps["model"]
+    assert len(bagging.estimators_) == 15
+    assert all(est.n_neighbors == 5 and est.weights == "distance" and est.p == 1
+               for est in bagging.estimators_)
+    assert len(bagging.estimators_samples_[0]) == int(0.8 * (2 * y.value_counts().max()))
