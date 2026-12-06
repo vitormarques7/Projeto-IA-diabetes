@@ -1,4 +1,4 @@
-"""MLP: baseline, encoders, GridSearchCV, PSO e SHAP no protocolo do grupo."""
+"""MLP: baseline, NONE/SMOTE, GridSearchCV, PSO e SHAP no protocolo do grupo."""
 import argparse
 import json
 import tempfile
@@ -13,18 +13,17 @@ from sklearn.metrics import (accuracy_score, precision_score, recall_score,
                              f1_score, roc_auc_score, confusion_matrix)
 from threadpoolctl import threadpool_limits
 from src.data import load_split
-from src.data.schema import SAMPLING_METHODS
 from src.preprocessing import build_pipeline
-from src.models.knn_preparation import age_encoder, AGE_REPRESENTATIONS
 from src.utils.paths import RAW_DIR, RESULTS_DIR
 
 SEED = 42  # semente da rede; a divisão oficial continua com SEED=0 do grupo
+SAMPLING_METHODS = ("none", "smote")  # cenários solicitados nesta etapa
 
 
-def pipeline(sampling, representation='anos', params=None, memory=None):
+def pipeline(sampling, params=None, memory=None):
+    # As sete características são numéricas; nenhum encoder é necessário.
     model = MLPClassifier(max_iter=1000, random_state=SEED, **(params or {}))
     pipe = build_pipeline(model, sampling)
-    pipe.steps.insert(2, ('age', age_encoder(representation)))
     pipe.memory = memory
     return pipe
 
@@ -116,55 +115,49 @@ def run(raw_dir=RAW_DIR, results_dir=RESULTS_DIR, folds=5, particles=5, iteratio
     out = Path(results_dir) / 'mlp'; out.mkdir(parents=True, exist_ok=True)
     cv = list(StratifiedKFold(n_splits=folds, shuffle=True, random_state=0).split(X, y))
     print(f'Treino={len(y)}, teste={len(split.y_test)}; classes treino={y.value_counts().to_dict()}', flush=True)
-    rows, encoder_rows, fitted, balance_rows = [], [], {}, []
+    rows, fitted, balance_rows = [], {}, []
     grid = GRID if not quick else {k: v[:1] for k,v in GRID.items()}
     with tempfile.TemporaryDirectory(prefix='mlp_cache_') as cache, threadpool_limits(limits=1):
-        def make(s, r='anos', p=None): return pipeline(s, r, p, cache)
+        def make(s, p=None): return pipeline(s, p, cache)
         def scores(pipe):
             return cross_val_score(pipe, X, y, cv=cv, scoring='roc_auc', n_jobs=1, error_score='raise')
-        def store(s, kind, r, pipe, score, fit=True):
+        def store(s, kind, pipe, score, fit=True):
             if fit: pipe.fit(X, y)
             fitted[(s,kind)] = pipe
-            rows.append(dict(sampling=s, metodo=kind, encoder=r, cv_auc=float(score),
+            rows.append(dict(sampling=s, metodo=kind, cv_auc=float(score),
                              parametros=json.dumps(pipe.named_steps['model'].get_params(), default=str)))
         for s in SAMPLING_METHODS:
             print(f'\n--- {s.upper()} ---', flush=True)
-            baseline_scores = {}
-            for r in AGE_REPRESENTATIONS:
-                pipe = make(s,r)
-                sc = scores(pipe)
-                baseline_scores[r] = float(sc.mean())
-                encoder_rows.append(dict(sampling=s, encoder=r, cv_auc=sc.mean(), cv_std=sc.std()))
+            # Linha de base, com idade numérica e parâmetros padrão do MLP.
             baseline = make(s)
-            store(s, 'baseline', 'anos', baseline, baseline_scores['anos'])
+            baseline_score = float(scores(baseline).mean())
+            store(s, 'baseline', baseline, baseline_score)
             sampler = baseline.named_steps['sampling']
             before = y.value_counts()
             after = before
-            # ADASYN pode gerar quantidade diferente da meta: medir o retorno real.
+            # Medir a distribuição do treino após a reamostragem.
             if sampler != 'passthrough':
                 from sklearn.base import clone
                 _, yr = clone(sampler).fit_resample(baseline.named_steps['clinical'].transform(X), y)
                 after = pd.Series(yr).value_counts()
             balance_rows.append(dict(sampling=s, antes_0=int(before.get(0,0)), antes_1=int(before.get(1,0)), depois_0=int(after.get(0,0)), depois_1=int(after.get(1,0))))
-            r = max(AGE_REPRESENTATIONS, key=baseline_scores.get)
-            print(f'Encoder escolhido por CV: {r}; GridSearch', flush=True)
-            search = GridSearchCV(make(s,r), grid, cv=cv, scoring='roc_auc', n_jobs=1, error_score='raise')
+            print('GridSearch', flush=True)
+            search = GridSearchCV(make(s), grid, cv=cv, scoring='roc_auc', n_jobs=1, error_score='raise')
             search.fit(X,y)
-            store(s,'gridsearch',r,search.best_estimator_,search.best_score_,fit=False)
+            store(s,'gridsearch',search.best_estimator_,search.best_score_,fit=False)
             pd.DataFrame(search.cv_results_).to_csv(out/f'grid_cv_{s}.csv',index=False)
             print(f'Grid: AUC CV={search.best_score_:.4f}; {search.best_params_}', flush=True)
             seen = {}
             def objective(z):
                 params = decode(z)
                 key = tuple(params.items())
-                if key not in seen: seen[key] = float(scores(make(s,r,params)).mean())
+                if key not in seen: seen[key] = float(scores(make(s,params)).mean())
                 return seen[key]
             params, best, history = pso(objective, particles, iterations)
-            store(s,'pso',r,make(s,r,params),best)
+            store(s,'pso',make(s,params),best)
             pd.DataFrame({'iteracao': range(len(history)), 'melhor_auc_cv': history}).to_csv(out/f'pso_convergencia_{s}.csv',index=False)
         winner = max(rows, key=lambda row: row['cv_auc'])
         # Escolha anterior a qualquer consulta de métricas de teste.
-        pd.DataFrame(encoder_rows).to_csv(out/'encoders.csv',index=False)
         pd.DataFrame(balance_rows).to_csv(out/'balanceamento.csv',index=False)
         for row in rows:
             pipe = fitted[(row['sampling'],row['metodo'])]
