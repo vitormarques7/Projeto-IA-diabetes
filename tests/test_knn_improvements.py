@@ -44,3 +44,65 @@ def test_age_encoding_replaces_only_age_and_keeps_columns(split, representation,
     assert model.named_steps["model"].n_features_in_ == width
     assert model.predict(split.X_test).shape == (len(split.X_test),)
     assert set(model.named_steps["clinical"].fit_patient_ids_).isdisjoint(split.X_test.index)
+
+
+def test_extended_grid_uses_same_folds_and_tie_order(split, tmp_path):
+    from src.models.knn import validation_folds
+    from src.models.knn_experiment import search_grid
+
+    X, y = split.X_train, split.y_train
+    folds = list(validation_folds().split(X, y))
+    candidates = ({"model__n_neighbors": 3, "model__p": 1},) * 2
+    result = search_grid(X, y, folds, "onehot", "smote", candidates, tmp_path)
+    assert result.best_index == 0
+    assert result.scores[0] == result.scores[1]
+    assert len(result.scores[0]) == 3
+    assert 0 <= result.best_auc <= 1
+
+
+def test_pso_reuses_trials_and_is_reproducible():
+    from src.models.knn_pso import particle_swarm
+
+    candidates = tuple({"neighbors": k, "p": p} for k in range(3, 15) for p in (1, 2))
+    trials = []
+
+    def fitness(params):
+        trials.append(params)
+        return ((params["neighbors"] + params["p"]) / 20,)
+
+    first = particle_swarm(candidates, fitness)
+    assert len(trials) == len(first[0]) <= 32
+    assert len(first[1]) == 4
+    assert [row["melhor_auc"] for row in first[1]] == sorted(
+        row["melhor_auc"] for row in first[1]
+    )
+    trials.clear()
+    assert particle_swarm(candidates, fitness) == first
+
+
+def test_pso_and_grid_score_identical_candidates_equally(split, tmp_path):
+    from src.models.knn import validation_folds
+    from src.models.knn_experiment import search_grid, search_pso
+
+    X, y = split.X_train, split.y_train
+    folds = list(validation_folds().split(X, y))
+    candidates = tuple({"model__n_neighbors": k, "model__p": p} for k in (3, 5) for p in (1, 2))
+    grid = search_grid(X, y, folds, "ordinal", "smote", candidates, tmp_path / "grid")
+    pso = search_pso(X, y, folds, "ordinal", "smote", candidates, tmp_path / "pso")
+    assert pso.best_auc <= grid.best_auc
+    for index, scores in pso.scores.items():
+        assert scores == pytest.approx(grid.scores[index], abs=1e-12)
+
+
+def test_search_summary_reports_cost_and_gap():
+    from src.models.knn_experiment import SearchResult, summarize_searches
+
+    candidates = ({"model__n_neighbors": 3}, {"model__n_neighbors": 5})
+    grid = SearchResult("grid", "anos", "none", candidates, {0: (0.8,), 1: (0.7,)}, 2.5)
+    pso = SearchResult("pso", "anos", "none", candidates, {1: (0.7,)}, 1.5, ({"rodada": 1},))
+    summary, trials, convergence = summarize_searches([grid, pso])
+    assert summary[1]["distancia_grade"] == pytest.approx(0.1)
+    assert summary[1]["configuracoes_unicas"] == 1
+    assert summary[1]["segundos"] == 1.5
+    assert trials[2]["auc_fold_1"] == 0.7
+    assert convergence[0]["metodo"] == "pso"
