@@ -1,17 +1,41 @@
-# MLP — experimentos atualizados
+# MLP — segunda etapa (NONE e SMOTE)
 
-Execute na raiz do projeto:
+## Objetivo
+
+Avaliar o MLP sem balanceamento (NONE) e com SMOTE, comparando a linha de base (baseline) com a otimização de hiperparâmetros por GridSearchCV e Particle Swarm Optimization (PSO). Utilizar SHAP para interpretar as previsões.
+
+Não são necessários encoders: as sete características clínicas são numéricas, a idade permanece em anos e a variável alvo `Outcome` já está representada por 0 (sem diabetes) e 1 (com diabetes).
+
+## Execução
+
+Na raiz do repositório, com Python 3.13 (versão utilizada nos experimentos):
 
 ```bash
 python -m pip install -r requirements-experimento.txt
 python -m src.data.download
-python -m src.models.modelo_mlp --particles 5 --iterations 4
+python -m src.models.modelo_mlp
 ```
 
-O módulo reutiliza o `load_split` oficial (701/176, semente 0) e `build_pipeline` do grupo. A rede mantém a semente 42. Todos os ajustes, inclusive imputação e reamostragem, são refeitos dentro das dobras de validação. O teste não seleciona os modelos. O GridSearch e PSO usam AUC média de cinco dobras estratificadas, três cenários de reamostragem e a representação da idade escolhida por validação em cada cenário. O PSO utiliza inércia 0,7, coeficientes cognitivo e social 1,5, 5 partículas e 4 atualizações; explora arquitetura e ativação discretas, regularização e taxa de aprendizagem em escala logarítmica. SHAP explica a probabilidade da classe positiva do GridSearch e PSO no cenário escolhido por AUC CV, utilizando dados reais de treino como referência e teste como conjunto explicado. Os valores SHAP referem-se aos atributos transformados; se a representação for one-hot, as faixas aparecem separadamente.
+Se as bases originais já estiverem em `data/raw/`, com os nomes `pima.csv` e `rtml_without_insulin.xlsx` e os checksums do manifesto `data/sources.json`, o download pode ser omitido. O arquivo `requirements.txt` compartilhado do grupo não precisa ser alterado.
 
-Saídas em `results/mlp/`: resultados.csv, encoders.csv, balanceamento.csv, seleção, resultados individuais da grade, histórico do PSO, modelos e gráficos SHAP. O argumento `--quick --folds 2 --particles 2 --iterations 1` serve apenas para testes de funcionamento, não para os slides finais.
+## Protocolo experimental
 
-Execução real concluída com os dois arquivos verificados por SHA-256. Os resultados estão em results/mlp. A execução desta entrega utilizou as versões de bibliotecas registradas em requirements-experimento.txt; o requirements.txt original do grupo foi preservado. Para reproduzir com essas versões, use o arquivo de dependências do experimento. A seleção foi NONE + PSO pela AUC de validação cruzada (0,8722); SMOTE + PSO teve maior AUC e acurácia no teste, mas não foi selecionado pelo teste. F1 e recall são da classe positiva (Outcome=1).
+- Base combinada: 877 registros; divisão estratificada oficial de 701 para treino e 176 para teste, com semente 0.
+- Pipeline compartilhado: tratamento de valores ausentes e insulina, reamostragem somente durante `fit`, normalização Min-Max e MLP. As transformações aprendidas são ajustadas dentro de cada dobra de validação.
+- NONE: 468 registros negativos e 233 positivos no treino. SMOTE: 468 negativos e 468 positivos após a reamostragem do treino completo.
+- Baseline: `MLPClassifier(max_iter=1000, random_state=42)`, demais parâmetros padrão.
+- GridSearch: 32 combinações por cenário, com arquitetura, ativação, regularização L2 (`alpha`) e taxa inicial de aprendizagem.
+- PSO: 5 partículas, 4 atualizações, inércia 0,7 e coeficientes cognitivo/social de 1,5; semente 42. As arquiteturas e ativações são discretas; `alpha` e taxa inicial de aprendizagem são explorados em escala logarítmica.
+- Seleção: AUC média em validação cruzada estratificada de 5 dobras, com semente 0. O conjunto de teste não participa da escolha.
+- Avaliação: acurácia, ROC-AUC, precisão, recall, F1 e matriz de confusão. Precisão, recall e F1 referem-se à classe positiva.
+- SHAP: Permutation SHAP explica a probabilidade prevista da classe positiva para GridSearch e PSO no cenário selecionado por CV. A referência consiste em 40 registros reais de treino; os 176 registros de teste são explicados após o treinamento.
 
-O arquivo `src/models/modelo_mlp.py` substitui a versão anterior da branch `issue-3-MLP`. Antes de executar, sincronize a branch com a `main` para ter `src/models/knn_preparation.py`, que fornece os encoders compartilhados.
+## Arquivos de saída
+
+A pasta `results/mlp/` recebe `resultados.csv`, `balanceamento.csv`, `selecao.json`, resultados da grade, históricos de convergência do PSO, modelos treinados e gráficos e tabelas SHAP. Para evitar misturar saídas antigas e novas, use uma pasta de resultados diferente com `--results-dir` ou mova as saídas antigas antes de executar.
+
+`--quick --folds 2 --particles 2 --iterations 1` é apenas um teste rápido de funcionamento; não reproduz os resultados da apresentação.
+
+## Atualização da branch
+
+Substitua `src/models/modelo_mlp.py` e este documento na branch `issue-3-MLP`. Mantenha `requirements-experimento.txt` e o pré-processamento comum da equipe. O MLP não depende mais do módulo de representação de idade do KNN. Não é necessário alterar o código dos demais modelos nem os arquivos de dados.
