@@ -106,3 +106,25 @@ def test_search_summary_reports_cost_and_gap():
     assert summary[1]["segundos"] == 1.5
     assert trials[2]["auc_fold_1"] == 0.7
     assert convergence[0]["metodo"] == "pso"
+
+
+def test_exact_shap_reconstructs_positive_probability_and_exports(split, tmp_path):
+    import pandas as pd
+
+    from src.models.knn_shap import export_explanations
+
+    model = build_knn_pipeline(KNeighborsClassifier(n_neighbors=5), "smote", "onehot")
+    model.fit(split.X_train, split.y_train)
+    test = split.X_test.iloc[:3]
+    report = export_explanations(model, split.X_train, test, tmp_path)
+    assert len(report["referencia_treino"]) == 32
+    assert set(report["referencia_treino"]).issubset(split.X_train.index)
+    assert report["n_explica"] == 3
+    assert report["caso_waterfall"] == min(test.index)
+    assert report["erro_max_aditividade"] <= 1e-6
+    contributions = pd.read_csv(tmp_path / "metrics" / "knn_shap_valores.csv")
+    assert contributions["probabilidade"].to_numpy() == pytest.approx(
+        model.predict_proba(test.sort_index())[:, 1], abs=1e-6,
+    )
+    assert (tmp_path / "figures" / "knn_shap_importancia.png").stat().st_size > 0
+    assert (tmp_path / "figures" / "knn_shap_waterfall.png").stat().st_size > 0

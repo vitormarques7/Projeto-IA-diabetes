@@ -21,6 +21,7 @@ from src.data.schema import SAMPLING_METHODS, SEED
 from src.models.knn import DEFAULT_GRID, evaluate, validation_folds
 from src.models.knn_pso import particle_swarm
 from src.models.knn_preparation import AGE_REPRESENTATIONS, audit_sampling, build_knn_pipeline
+from src.models.knn_shap import export_explanations
 
 
 @dataclass
@@ -171,14 +172,16 @@ def run_improvements(raw_dir, results_dir):
     pd.DataFrame(summary_rows).to_csv(metrics / "knn_comparacao_buscas.csv", index=False)
     table = pd.DataFrame(rows)
     table.to_csv(metrics / "knn_melhorias.csv", index=False)
+    shap_report = export_explanations(models[winner.method], X, split.X_test, output)
     report = {
+        "shap": shap_report,
         "vencedor_individual": winner.method,
         "parametros": winner.best_params,
         "resultados": rows,
         "buscas": summary,
         "semente": SEED,
         "fontes": sources(),
-        "versoes": {name: version(name) for name in ("numpy", "pandas", "scikit-learn", "imbalanced-learn", "xgboost")},
+        "versoes": {name: version(name) for name in ("numpy", "pandas", "scikit-learn", "imbalanced-learn", "xgboost", "shap")},
         "folds": [
             {"treino": X.index[train].tolist(), "validacao": X.index[validation].tolist()}
             for train, validation in folds
