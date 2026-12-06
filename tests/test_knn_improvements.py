@@ -92,3 +92,17 @@ def test_pso_and_grid_score_identical_candidates_equally(split, tmp_path):
     assert pso.best_auc <= grid.best_auc
     for index, scores in pso.scores.items():
         assert scores == pytest.approx(grid.scores[index], abs=1e-12)
+
+
+def test_search_summary_reports_cost_and_gap():
+    from src.models.knn_experiment import SearchResult, summarize_searches
+
+    candidates = ({"model__n_neighbors": 3}, {"model__n_neighbors": 5})
+    grid = SearchResult("grid", "anos", "none", candidates, {0: (0.8,), 1: (0.7,)}, 2.5)
+    pso = SearchResult("pso", "anos", "none", candidates, {1: (0.7,)}, 1.5, ({"rodada": 1},))
+    summary, trials, convergence = summarize_searches([grid, pso])
+    assert summary[1]["distancia_grade"] == pytest.approx(0.1)
+    assert summary[1]["configuracoes_unicas"] == 1
+    assert summary[1]["segundos"] == 1.5
+    assert trials[2]["auc_fold_1"] == 0.7
+    assert convergence[0]["metodo"] == "pso"
